@@ -1392,6 +1392,219 @@ fn library_checks_and_hashes_runtimes() {
 	assert_eq!(check_and_hash_runtime(b"tiny", true), Ok(blake2_256(b"tiny")));
 }
 
+// A Wasm module with the given sections, each an ID and its payload.
+fn wasm_module(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
+	let mut module = b"\0asm\x01\0\0\0".to_vec();
+	for (id, payload) in sections {
+		module.push(*id);
+		push_leb128(payload.len(), &mut module);
+		module.extend(payload);
+	}
+	module
+}
+
+// A custom section with the given name and contents.
+fn custom_section(name: &str, contents: &[u8]) -> (u8, Vec<u8>) {
+	let mut payload = Vec::new();
+	push_leb128(name.len(), &mut payload);
+	payload.extend(name.as_bytes());
+	payload.extend(contents);
+	(0, payload)
+}
+
+fn push_leb128(mut value: usize, out: &mut Vec<u8>) {
+	loop {
+		let byte = (value & 0x7f) as u8;
+		value >>= 7;
+		if value == 0 {
+			out.push(byte);
+			return;
+		}
+		out.push(byte | 0x80);
+	}
+}
+
+// An `sp_version::RuntimeVersion` as `#[sp_version::runtime_version]` embeds it: without APIs.
+fn runtime_version_section(spec_name: &str, spec_version: u32) -> Vec<u8> {
+	use parity_scale_codec::Encode;
+	let apis: Vec<([u8; 8], u32)> = Vec::new();
+	(spec_name, spec_name, 1u32, spec_version, 0u32, apis, 26u32, 1u8).encode()
+}
+
+// A runtime compressed as Substrate compresses it: the prefix, then one zstd frame.
+fn compress_runtime(wasm: &[u8]) -> Vec<u8> {
+	use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+	let mut blob = vec![82, 188, 83, 118, 70, 219, 142, 5];
+	blob.extend(compress_to_vec(wasm, CompressionLevel::Fastest));
+	blob
+}
+
+#[test]
+fn library_reads_runtime_versions() {
+	use crate::{
+		read_runtime_version, upgrade::read_runtime_version_within, Error, RuntimeVersion,
+	};
+	let statemint =
+		RuntimeVersion { spec_name: String::from("statemint"), spec_version: 2_006_000 };
+	let wasm = wasm_module(&[
+		(1, vec![0]),
+		custom_section("name", b"runtime"),
+		custom_section("runtime_version", &runtime_version_section("statemint", 2_006_000)),
+		// Long enough that its size takes two bytes.
+		(10, vec![7; 300]),
+		custom_section("runtime_version", &runtime_version_section("statemine", 1_000_000)),
+	]);
+	let compressed = compress_runtime(&wasm);
+
+	// Compressed, as released, and plain. The first section of the name counts, as on chain.
+	assert_eq!(read_runtime_version(&compressed), Ok(statemint.clone()));
+	assert_eq!(read_runtime_version(&wasm), Ok(statemint.clone()));
+
+	// A runtime may decompress to the limit, and no more.
+	assert_eq!(read_runtime_version_within(&compressed, wasm.len()), Ok(statemint));
+	assert_eq!(
+		read_runtime_version_within(&compressed, wasm.len() - 1),
+		Err(Error::RuntimeTooLarge)
+	);
+
+	// Compressed data that is not exactly one zstd frame.
+	let mut trailing = compressed.clone();
+	trailing.push(0);
+	assert_eq!(read_runtime_version(&trailing), Err(Error::RuntimeNotDecompressible));
+	assert_eq!(
+		read_runtime_version(&compressed[..compressed.len() - 1]),
+		Err(Error::RuntimeNotDecompressible)
+	);
+	assert_eq!(read_runtime_version(&compressed[..8 + 4]), Err(Error::RuntimeNotDecompressible));
+
+	// Not Wasm, or a module cut short, in a section or in the name of a custom section.
+	assert_eq!(read_runtime_version(b"not a runtime"), Err(Error::NotWasm));
+	assert_eq!(read_runtime_version(&wasm[..wasm.len() - 1]), Err(Error::NotWasm));
+	assert_eq!(read_runtime_version(&wasm_module(&[(0, vec![5, b'a'])])), Err(Error::NotWasm));
+
+	// No version, or one that does not decode.
+	assert_eq!(
+		read_runtime_version(&wasm_module(&[custom_section("name", b"runtime")])),
+		Err(Error::NoRuntimeVersion)
+	);
+	assert_eq!(
+		read_runtime_version(&wasm_module(&[custom_section("runtime_version", &[4, b'a'])])),
+		Err(Error::UndecodableRuntimeVersion)
+	);
+	// A name that is not UTF-8.
+	assert_eq!(
+		read_runtime_version(&wasm_module(&[custom_section("runtime_version", &[4, 0xff])])),
+		Err(Error::UndecodableRuntimeVersion)
+	);
+	// Nothing, and the prefix of a compressed runtime with nothing after it.
+	assert_eq!(read_runtime_version(&[]), Err(Error::NotWasm));
+	assert_eq!(read_runtime_version(&compressed[..8]), Err(Error::RuntimeNotDecompressible));
+}
+
+// The module of `runtime_version_section("statemint", 2_006_000)` alone, compressed by the zstd
+// command line tool as release runtimes are: `zstd -3 --long=27 --no-check`. The frame header is
+// that of a release runtime: a window of 128 MiB, no content size, and no checksum.
+const RELEASE_LIKE_FRAME: &str = "28b52ffd0088dd010014030061736d0100000000360f72756e74696d655f76\
+	657273696f6e2473746174656d696e7401000000f09b1e001a00000001020038c1d9ad3c01";
+
+// The same, with a checksum: `zstd -3 --long=27 --check`.
+const CHECKED_FRAME: &str = "28b52ffd0488dd010014030061736d0100000000360f72756e74696d655f7665727\
+	3696f6e2473746174656d696e7401000000f09b1e001a00000001020038c1d9ad3c0176978c45";
+
+// A compressed runtime: the prefix, then the given bytes.
+fn with_prefix(stream: &[u8]) -> Vec<u8> {
+	let mut blob = vec![82, 188, 83, 118, 70, 219, 142, 5];
+	blob.extend(stream);
+	blob
+}
+
+// One zstd frame: the magic number, `header` (the descriptor and the fields after it), `content`
+// as a single raw block, then `trailer`, for a checksum.
+fn zstd_frame(header: &[u8], content: &[u8], trailer: &[u8]) -> Vec<u8> {
+	let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd];
+	frame.extend(header);
+	// The block header: the size, then the type (raw, 0) in two bits, then the last-block bit.
+	let block = (content.len() as u32) << 3 | 1;
+	frame.extend(&block.to_le_bytes()[..3]);
+	frame.extend(content);
+	frame.extend(trailer);
+	frame
+}
+
+#[test]
+fn library_reads_runtime_versions_only_from_frames_that_substrate_decompresses() {
+	use crate::{read_runtime_version, Error, RuntimeVersion};
+	let statemint =
+		Ok(RuntimeVersion { spec_name: String::from("statemint"), spec_version: 2_006_000 });
+	let refused = Err(Error::RuntimeNotDecompressible);
+	let read = |stream: &[u8]| read_runtime_version(&with_prefix(stream));
+	let hex = |text: &str| hex::decode(text).expect("hex");
+	let wasm = wasm_module(&[custom_section(
+		"runtime_version",
+		&runtime_version_section("statemint", 2_006_000),
+	)]);
+
+	// Frames from the zstd command line tool, as in releases.
+	let release_like = hex(RELEASE_LIKE_FRAME);
+	assert_eq!(read(&release_like), statemint);
+	let checked = hex(CHECKED_FRAME);
+	assert_eq!(read(&checked), statemint);
+	let mut wrong_checksum = checked.clone();
+	*wrong_checksum.last_mut().expect("not empty") ^= 1;
+	assert_eq!(read(&wrong_checksum), refused);
+	assert_eq!(read(&zstd_frame(&[0x04, 0x88], &wasm, &[0, 0, 0, 0])), refused);
+
+	// The window: up to 128 MiB, and no more. Anything larger is refused before it is decoded.
+	assert_eq!(read(&zstd_frame(&[0x00, 0x88], &wasm, &[])), statemint);
+	assert_eq!(read(&zstd_frame(&[0x00, 0x89], &wasm, &[])), refused);
+	assert_eq!(read(&zstd_frame(&[0x00, 0xa8], &wasm, &[])), refused);
+
+	// A declared size: It must be the size of the output, and within the limit.
+	let size = wasm.len() as u8;
+	assert_eq!(read(&zstd_frame(&[0x20, size], &wasm, &[])), statemint);
+	assert_eq!(read(&zstd_frame(&[0x20, size + 1], &wasm, &[])), refused);
+	let huge = [0xe0, 0, 0, 0, 0, 0, 1, 0, 0];
+	assert_eq!(read(&zstd_frame(&huge, &wasm, &[])), Err(Error::RuntimeTooLarge));
+
+	// The reserved bit, and a dictionary. A dictionary ID of 0 is none.
+	assert_eq!(read(&zstd_frame(&[0x08, 0x88], &wasm, &[])), refused);
+	assert_eq!(read(&zstd_frame(&[0x01, 0x88, 7], &wasm, &[])), refused);
+	assert_eq!(read(&zstd_frame(&[0x01, 0x88, 0], &wasm, &[])), statemint);
+
+	// Anything but a single frame: a second frame, or a skippable frame before it.
+	assert_eq!(read(&[release_like.clone(), release_like.clone()].concat()), refused);
+	let skippable = [0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0];
+	assert_eq!(read(&[&skippable[..], &release_like].concat()), refused);
+}
+
+#[test]
+fn library_reads_wasm_sizes_as_substrate_does() {
+	use crate::{read_runtime_version, Error, RuntimeVersion};
+	let version = runtime_version_section("statemint", 2_006_000);
+	let mut payload = vec![15];
+	payload.extend(b"runtime_version");
+	payload.extend(&version);
+	let length = payload.len() as u8;
+	assert!(length < 0x80);
+	// A module of the one custom section, whose size is written as given.
+	let module = |size: &[u8]| [&b"\0asm\x01\0\0\0\0"[..], size, &payload].concat();
+
+	// Padded to five bytes, which is allowed.
+	assert_eq!(
+		read_runtime_version(&module(&[length | 0x80, 0x80, 0x80, 0x80, 0x00])),
+		Ok(RuntimeVersion { spec_name: String::from("statemint"), spec_version: 2_006_000 })
+	);
+	// More than 32 bits in the fifth byte, or a sixth byte.
+	assert_eq!(
+		read_runtime_version(&module(&[length | 0x80, 0x80, 0x80, 0x80, 0x10])),
+		Err(Error::NotWasm)
+	);
+	assert_eq!(
+		read_runtime_version(&module(&[length | 0x80, 0x80, 0x80, 0x80, 0x80, 0x00])),
+		Err(Error::NotWasm)
+	);
+}
+
 #[test]
 fn library_names_networks_and_runtime_files() {
 	for network in Network::ALL {

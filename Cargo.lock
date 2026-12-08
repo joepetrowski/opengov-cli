@@ -2704,7 +2704,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "opengov"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "futures",
@@ -2712,6 +2712,7 @@ dependencies = [
  "hex",
  "parity-scale-codec",
  "reqwest",
+ "ruzstd",
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
@@ -3311,6 +3312,9 @@ name = "ruzstd"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7c1c839d570d835527c9a5e4db7cb2198683a988cb9d7293fc8674e6bd58fc8"
+dependencies = [
+ "twox-hash 2.1.5",
+]
 
 [[package]]
 name = "ryu"

@@ -1,6 +1,6 @@
 [package]
 name = "opengov"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["joepetrowski"]
 description = "Build the calls for Polkadot and Kusama runtime upgrades and OpenGov referenda"
@@ -31,6 +31,8 @@ wasm = ["dep:getrandom", "dep:serde", "dep:serde-wasm-bindgen", "dep:wasm-bindge
 # Library
 hex = "0.4.3"
 parity-scale-codec = "3.7.5"
+# Pure Rust, so that it builds for the browser. Reads compressed runtimes.
+ruzstd = "0.8.3"
 sp-crypto-hashing = "0.1.0"
 subxt-core = "0.42.1"
 subxt-macro = "0.42.1"

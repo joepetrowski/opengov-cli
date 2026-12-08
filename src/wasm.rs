@@ -60,6 +60,14 @@ export interface ReferendumCalls {
 	/** The hash the Fellowship whitelists, when a whitelist is involved. */
 	whitelisted_call_hash: string | null;
 }
+
+/** The version that a runtime declares, which the chain checks when the runtime is applied. */
+export interface RuntimeVersion {
+	/** Name of the runtime, e.g. "statemint". It must be the chain's own. */
+	spec_name: string;
+	/** Version of the runtime, e.g. 2006000. It must be higher than the chain's. */
+	spec_version: number;
+}
 "#;
 
 #[derive(Deserialize)]
@@ -233,6 +241,26 @@ pub fn check_and_hash_runtime_js(bytes: &[u8], skip_checks: bool) -> Result<Stri
 	crate::check_and_hash_runtime(bytes, skip_checks)
 		.map(|hash| to_hex(&hash))
 		.map_err(|error| JsError::new(&format!("Runtime is {error}")))
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub(crate) struct RuntimeVersionResponse {
+	spec_name: String,
+	spec_version: u32,
+}
+
+impl From<RuntimeVersion> for RuntimeVersionResponse {
+	fn from(version: RuntimeVersion) -> Self {
+		RuntimeVersionResponse { spec_name: version.spec_name, spec_version: version.spec_version }
+	}
+}
+
+/// Read the name and version that a runtime declares, compressed or not. The chain checks them
+/// when the runtime is applied: The name must be its own, and the version higher than its own.
+#[wasm_bindgen(js_name = read_runtime_version, unchecked_return_type = "RuntimeVersion")]
+pub fn read_runtime_version_js(bytes: &[u8]) -> Result<JsValue, JsError> {
+	let version = crate::read_runtime_version(bytes).map_err(js_error)?;
+	to_js(&RuntimeVersionResponse::from(version))
 }
 
 // The bindings themselves only run in a JavaScript host, but everything between the parsed
