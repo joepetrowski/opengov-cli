@@ -1,6 +1,7 @@
 //! Build the proposal that upgrades a relay chain and its system parachains.
 
 use crate::*;
+use parity_scale_codec::Decode;
 
 /// What to upgrade.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,12 +79,17 @@ pub fn runtime_file_name(network: &Network, version: &str) -> Result<String, Err
 	Ok(format!("{name}_runtime-v{runtime_version}.compact.compressed.wasm"))
 }
 
+/// Substrate zstd-compressed blob magic (`sp_maybe_compressed_blob::ZSTD_PREFIX`).
+const ZSTD_PREFIX: [u8; 8] = [82, 188, 83, 118, 70, 219, 142, 5];
+
+/// The most that a runtime may decompress to, as in Substrate
+/// (`sp_maybe_compressed_blob::CODE_BLOB_BOMB_LIMIT`).
+const DECOMPRESSED_LIMIT: usize = 50 * 1024 * 1024;
+
 /// Check that `blob` looks like a compressed Substrate runtime (unless `skip_checks`), and return
 /// its `blake2_256` hash, which is the code hash to authorize.
 pub fn check_and_hash_runtime(blob: &[u8], skip_checks: bool) -> Result<[u8; 32], Error> {
 	if !skip_checks {
-		// Substrate zstd-compressed blob magic (`sp_maybe_compressed_blob::ZSTD_PREFIX`).
-		const ZSTD_PREFIX: [u8; 8] = [82, 188, 83, 118, 70, 219, 142, 5];
 		if !blob.starts_with(&ZSTD_PREFIX) {
 			return Err(Error::RuntimeNotCompressed);
 		}
@@ -93,6 +99,204 @@ pub fn check_and_hash_runtime(blob: &[u8], skip_checks: bool) -> Result<[u8; 32]
 		}
 	}
 	Ok(blake2_256(blob))
+}
+
+/// The version that a runtime declares: the part of it that `system.apply_authorized_upgrade`
+/// checks, when the upgrade was authorized with `system.authorize_upgrade`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeVersion {
+	/// The name of the runtime, e.g. `statemint` for Polkadot Asset Hub. The chain refuses a
+	/// runtime whose name differs from its own.
+	pub spec_name: String,
+	/// The version of the runtime, e.g. 2006000. The chain refuses a runtime whose version is not
+	/// higher than its own.
+	pub spec_version: u32,
+}
+
+/// Read the version that a runtime declares in its `runtime_version` custom section. The chain
+/// reads it from there when it checks an upgrade, so this is the version it will compare with its
+/// own. `blob` is the runtime as it is authorized and applied: zstd-compressed with the Substrate
+/// prefix, or plain Wasm.
+///
+/// If the chain can read a version from `blob`, this is that version. It is not checked that the
+/// chain can load the runtime: For some malformed runtimes this returns a version where the chain
+/// reads none and refuses the upgrade, such as a module that does not parse in full, or one whose
+/// `runtime_version` section is malformed after `spec_version`.
+pub fn read_runtime_version(blob: &[u8]) -> Result<RuntimeVersion, Error> {
+	read_runtime_version_within(blob, DECOMPRESSED_LIMIT)
+}
+
+// `read_runtime_version`, with the limit on the decompressed size as a parameter for the tests.
+pub(crate) fn read_runtime_version_within(
+	blob: &[u8],
+	limit: usize,
+) -> Result<RuntimeVersion, Error> {
+	let wasm = decompress(blob, limit)?;
+	let mut section = custom_section(&wasm, "runtime_version")?.ok_or(Error::NoRuntimeVersion)?;
+	let mut decode = || -> Result<RuntimeVersion, parity_scale_codec::Error> {
+		// The fields of `sp_version::RuntimeVersion`, in order, up to `spec_version`.
+		let spec_name = String::decode(&mut section)?;
+		let _impl_name = String::decode(&mut section)?;
+		let _authoring_version = u32::decode(&mut section)?;
+		let spec_version = u32::decode(&mut section)?;
+		Ok(RuntimeVersion { spec_name, spec_version })
+	};
+	decode().map_err(|_| Error::UndecodableRuntimeVersion)
+}
+
+// The largest window that the zstd decoder of Substrate accepts, which is zstd's default
+// (`ZSTD_WINDOWLOG_LIMIT_DEFAULT`). Runtimes from releases declare exactly this.
+const MAX_WINDOW: u64 = 1 << 27;
+
+// The Wasm in `blob`, decompressed if it has the prefix of a compressed runtime, as Substrate does.
+//
+// The decoder here is not the one that Substrate uses, so what the two may disagree on is refused:
+// anything but a single frame, and a frame that the decoder of Substrate would refuse but this one
+// would not. It also keeps the memory used in bounds: This decoder holds a whole window of output
+// before it gives any, so a frame that declares a large window could otherwise decompress far past
+// `limit` before the limit is checked.
+fn decompress(blob: &[u8], limit: usize) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
+	use ruzstd::decoding::StreamingDecoder;
+	use std::io::Read;
+
+	let Some(mut stream) = blob.strip_prefix(&ZSTD_PREFIX) else {
+		return Ok(blob.into());
+	};
+	let header = frame_header(stream)?;
+	if header.content_size.is_some_and(|size| size > limit as u64) {
+		return Err(Error::RuntimeTooLarge);
+	}
+	if header.window_size > MAX_WINDOW {
+		return Err(Error::RuntimeNotDecompressible);
+	}
+	let mut wasm = Vec::new();
+	{
+		let mut decoder =
+			StreamingDecoder::new(&mut stream).map_err(|_| Error::RuntimeNotDecompressible)?;
+		// One byte more than the limit tells a runtime that is too large from one that just fits.
+		(&mut decoder)
+			.take(limit as u64 + 1)
+			.read_to_end(&mut wasm)
+			.map_err(|_| Error::RuntimeNotDecompressible)?;
+		if wasm.len() > limit {
+			return Err(Error::RuntimeTooLarge);
+		}
+		// This decoder checks neither the size that the frame declares nor its checksum.
+		if header.content_size.is_some_and(|size| size != wasm.len() as u64) {
+			return Err(Error::RuntimeNotDecompressible);
+		}
+		let frame = &decoder.decoder;
+		if header.checksum
+			&& (frame.get_checksum_from_data().is_none()
+				|| frame.get_checksum_from_data() != frame.get_calculated_checksum())
+		{
+			return Err(Error::RuntimeNotDecompressible);
+		}
+	}
+	// Substrate writes one zstd frame. Anything after it would be read by the chain, but not here.
+	if !stream.is_empty() {
+		return Err(Error::RuntimeNotDecompressible);
+	}
+	Ok(wasm.into())
+}
+
+// What the header of a zstd frame declares, as far as it matters here.
+struct FrameHeader {
+	// The output that the decoder must keep, to refer back to.
+	window_size: u64,
+	// The size of the output, if the frame declares it.
+	content_size: Option<u64>,
+	// Whether a checksum of the output follows the frame.
+	checksum: bool,
+}
+
+// The header of the zstd frame at the start of `frame` (RFC 8878, section 3.1.1.1). Refuses a frame
+// that the decoder of Substrate refuses for its header: one that sets the reserved bit, or that
+// needs a dictionary.
+fn frame_header(frame: &[u8]) -> Result<FrameHeader, Error> {
+	let mut rest =
+		frame.strip_prefix(&[0x28, 0xb5, 0x2f, 0xfd]).ok_or(Error::RuntimeNotDecompressible)?;
+	// The next `n` bytes, as a little-endian number.
+	let mut next = |n: usize| -> Result<u64, Error> {
+		if rest.len() < n {
+			return Err(Error::RuntimeNotDecompressible);
+		}
+		let (bytes, after) = rest.split_at(n);
+		rest = after;
+		Ok(bytes.iter().rev().fold(0, |number, &byte| (number << 8) | u64::from(byte)))
+	};
+	let descriptor = next(1)?;
+	if descriptor & 0x08 != 0 {
+		return Err(Error::RuntimeNotDecompressible);
+	}
+	let single_segment = descriptor & 0x20 != 0;
+	let window_size = if single_segment {
+		None
+	} else {
+		let window = next(1)?;
+		let base = 1u64 << (10 + (window >> 3));
+		Some(base + base / 8 * (window & 7))
+	};
+	let dictionary = next([0, 1, 2, 4][(descriptor & 3) as usize])?;
+	if dictionary != 0 {
+		return Err(Error::RuntimeNotDecompressible);
+	}
+	let content_size = match (descriptor >> 6, single_segment) {
+		(0, false) => None,
+		(0, true) => Some(next(1)?),
+		(1, _) => Some(next(2)? + 256),
+		(2, _) => Some(next(4)?),
+		_ => Some(next(8)?),
+	};
+	Ok(FrameHeader {
+		// A frame in a single segment declares its size, and its window is as large.
+		window_size: window_size.or(content_size).unwrap_or_default(),
+		content_size,
+		checksum: descriptor & 0x04 != 0,
+	})
+}
+
+// The contents of the first custom section of a Wasm module with the given name, which is the one
+// that Substrate reads. Every section is walked, so that a module cut short is noticed.
+fn custom_section<'a>(wasm: &'a [u8], name: &str) -> Result<Option<&'a [u8]>, Error> {
+	// The magic number and version 1 of the binary format.
+	let mut rest = wasm.strip_prefix(b"\0asm\x01\0\0\0").ok_or(Error::NotWasm)?;
+	let mut found = None;
+	while let Some((&id, after_id)) = rest.split_first() {
+		rest = after_id;
+		let size = read_leb128_u32(&mut rest)? as usize;
+		if size > rest.len() {
+			return Err(Error::NotWasm);
+		}
+		let (mut payload, after) = rest.split_at(size);
+		rest = after;
+		// Section 0 is a custom section: a name, then the contents.
+		if id == 0 && found.is_none() {
+			let length = read_leb128_u32(&mut payload)? as usize;
+			if length > payload.len() {
+				return Err(Error::NotWasm);
+			}
+			let (section_name, contents) = payload.split_at(length);
+			if section_name == name.as_bytes() {
+				found = Some(contents);
+			}
+		}
+	}
+	Ok(found)
+}
+
+// An unsigned LEB128 number of at most 32 bits, as Wasm writes sizes and lengths.
+fn read_leb128_u32(bytes: &mut &[u8]) -> Result<u32, Error> {
+	let mut value: u64 = 0;
+	for i in 0..5 {
+		let (&byte, rest) = bytes.split_first().ok_or(Error::NotWasm)?;
+		*bytes = rest;
+		value |= u64::from(byte & 0x7f) << (7 * i);
+		if byte & 0x80 == 0 {
+			return u32::try_from(value).map_err(|_| Error::NotWasm);
+		}
+	}
+	Err(Error::NotWasm)
 }
 
 /// Construct the `system.authorize_upgrade` call that will execute on a given chain.

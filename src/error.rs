@@ -33,6 +33,17 @@ pub enum Error {
 	RuntimeNotCompressed,
 	/// The runtime blob has an implausible size. Carries the size in bytes.
 	RuntimeSize(usize),
+	/// The runtime blob has the prefix of a compressed runtime, but is not a single zstd frame that
+	/// the decoder of Substrate would decompress.
+	RuntimeNotDecompressible,
+	/// The runtime blob decompresses to more than Substrate accepts.
+	RuntimeTooLarge,
+	/// The runtime is not a Wasm module.
+	NotWasm,
+	/// The runtime has no `runtime_version` custom section.
+	NoRuntimeVersion,
+	/// The `runtime_version` custom section of the runtime does not decode.
+	UndecodableRuntimeVersion,
 	/// The bytes do not decode as a call of this network.
 	UndecodableCall(Network),
 	/// A call for one network was used where a call for another was needed.
@@ -76,6 +87,13 @@ impl fmt::Display for Error {
 				write!(f, "not a zstd-compressed Substrate runtime blob"),
 			Error::RuntimeSize(size) =>
 				write!(f, "{size} bytes; expected between 100 KiB and 10 MiB"),
+			Error::RuntimeNotDecompressible =>
+				write!(f, "the runtime is not a single zstd frame that Substrate decompresses"),
+			Error::RuntimeTooLarge => write!(f, "the runtime decompresses to more than 50 MiB"),
+			Error::NotWasm => write!(f, "the runtime is not a Wasm module"),
+			Error::NoRuntimeVersion => write!(f, "the runtime has no `runtime_version` section"),
+			Error::UndecodableRuntimeVersion =>
+				write!(f, "the `runtime_version` section of the runtime does not decode"),
 			Error::UndecodableCall(network) =>
 				write!(f, "the bytes do not decode as a `{}` call", network.runtime_name()),
 			Error::WrongNetwork { expected, found } => write!(

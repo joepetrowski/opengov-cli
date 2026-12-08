@@ -30,6 +30,19 @@ assert.equal(
 );
 assert.throws(() => wasm.build_upgrade({ relay: 'westend', runtimes: [] }), /must be `polkadot` or `kusama`/);
 
+// read-runtime-version: a plain module whose only section declares Polkadot Asset Hub 2.6.0.
+const text = (string) => [...new TextEncoder().encode(string)];
+const u32 = (n) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, n >>> 24];
+const scaleText = (string) => [string.length << 2, ...text(string)];
+const version = [
+	...scaleText('statemint'), ...scaleText('statemint'), ...u32(1), ...u32(2006000), ...u32(0),
+	0, ...u32(26), 1,
+];
+const custom = [15, ...text('runtime_version'), ...version];
+const module = new Uint8Array([0, ...text('asm'), 1, 0, 0, 0, 0, custom.length, ...custom]);
+assert.deepEqual(wasm.read_runtime_version(module), { spec_name: 'statemint', spec_version: 2006000 });
+assert.throws(() => wasm.read_runtime_version(runtime), /not a Wasm module/);
+
 // submit-referendum: `system.remark("opengov-submit test")` on the Whitelisted Caller track.
 const calls = wasm.referendum_calls({
 	proposal: '0x00004c6f70656e676f762d7375626d69742074657374',

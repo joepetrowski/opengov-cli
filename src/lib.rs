@@ -10,6 +10,8 @@
 //!   system parachains.
 //! - [`referendum_calls`] builds everything that must be submitted to put a proposal to
 //!   referendum.
+//! - [`read_runtime_version`] reads the name and version that a runtime declares, which the chain
+//!   checks when the runtime is applied.
 
 mod error;
 mod functions;
@@ -22,8 +24,8 @@ pub(crate) use functions::*;
 pub use referendum::{referendum_calls, ReferendumCalls, ReferendumInput};
 pub use types::*;
 pub use upgrade::{
-	authorize_upgrade_call, build_upgrade, check_and_hash_runtime, runtime_file_name,
-	semver_to_intver, UpgradeInput,
+	authorize_upgrade_call, build_upgrade, check_and_hash_runtime, read_runtime_version,
+	runtime_file_name, semver_to_intver, RuntimeVersion, UpgradeInput,
 };
 
 #[cfg(feature = "cli")]

@@ -114,6 +114,7 @@ opengov = { git = "https://github.com/joepetrowski/opengov-cli", default-feature
 - `build_upgrade(UpgradeInput)` returns the proposal that `build-upgrade` writes: a `system.authorize_upgrade` per chain, sent over XCM where needed, in a `utility.force_batch`.
 - `referendum_calls(ReferendumInput)` returns every call that `submit-referendum` prints: the preimages and the referendum submissions, each with the chain it must be submitted on.
 - `runtime_file_name` and `check_and_hash_runtime` give the release file name of a chain's runtime and its code hash, with the same sanity checks the CLI applies to downloads.
+- `read_runtime_version` reads the `spec_name` and `spec_version` that a runtime declares, compressed or not. The chain checks both when an upgrade authorized with `authorize_upgrade` is applied: The name must be its own and the version higher than its own. So an app can check a runtime that is not from a release, such as a local build, before authorizing it.
 
 Invalid input is returned as an `Error`, never a panic. Calls are returned in full whatever their length: the CLI's `--output-len-limit` only affects what it prints.
 
@@ -129,12 +130,17 @@ $ node scripts/wasm-smoke-test.mjs pkg
 Bytes are `0x`-prefixed hex, networks are named as in Fellowship releases (e.g. `asset-hub-polkadot`), and errors are thrown as JavaScript errors.
 
 ```js
-import init, { build_upgrade, check_and_hash_runtime, referendum_calls, runtime_file_name } from "opengov";
+import init, {
+  build_upgrade, check_and_hash_runtime, read_runtime_version, referendum_calls, runtime_file_name,
+} from "opengov";
 await init();
 
 // The app fetches each runtime itself, from the file that `runtime_file_name` names.
 const file = runtime_file_name("asset-hub-polkadot", "2.6.0");
-const code_hash = check_and_hash_runtime(new Uint8Array(await (await fetch(url(file))).arrayBuffer()), false);
+const runtime = new Uint8Array(await (await fetch(url(file))).arrayBuffer());
+const code_hash = check_and_hash_runtime(runtime, false);
+read_runtime_version(runtime);
+// => { spec_name: "statemint", spec_version: 2006000 }
 
 const upgrade = build_upgrade({
   relay: "polkadot",
