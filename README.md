@@ -59,6 +59,36 @@ Options:
           Print help
 ```
 
+#### Supported Tracks
+
+`--track` takes any track of public referenda on the network's Asset Hub. Write the name with
+hyphens (`general-admin`) or without (`generaladmin`), in any case.
+
+| ID | Track                   | Polkadot | Kusama |
+| -- | ----------------------- | -------- | ------ |
+| 0  | `root`                  | Yes      | Yes    |
+| 1  | `whitelisted-caller`    | Yes      | Yes    |
+| 2  | `wish-for-change`       | Yes      | Yes    |
+| 10 | `staking-admin`         | Yes      | Yes    |
+| 11 | `treasurer`             | Yes      | Yes    |
+| 12 | `lease-admin`           | Yes      | Yes    |
+| 13 | `fellowship-admin`      | Yes      | Yes    |
+| 14 | `general-admin`         | Yes      | Yes    |
+| 15 | `auction-admin`         | Yes      | Yes    |
+| 16 | `technical-maintenance` | Yes      | No     |
+| 17 | `prosperity-emergency`  | Yes      | No     |
+| 20 | `referendum-canceller`  | Yes      | Yes    |
+| 21 | `referendum-killer`     | Yes      | Yes    |
+| 30 | `small-tipper`          | Yes      | Yes    |
+| 31 | `big-tipper`            | Yes      | Yes    |
+| 32 | `small-spender`         | Yes      | Yes    |
+| 33 | `medium-spender`        | Yes      | Yes    |
+| 34 | `big-spender`           | Yes      | Yes    |
+
+The `whitelisted-caller` track also needs a Fellowship referendum to whitelist the proposal, so the
+command returns calls for both. On every other track, the proposal is noted as a preimage and
+submitted as it is.
+
 ### Build Upgrade
 
 The `build-upgrade` subcommand will take a Relay Chain name and version and construct a single call to upgrade the Relay Chain and all of its system parachains.
@@ -112,7 +142,7 @@ opengov = { git = "https://github.com/joepetrowski/opengov-cli", default-feature
 ```
 
 - `build_upgrade(UpgradeInput)` returns the proposal that `build-upgrade` writes: a `system.authorize_upgrade` per chain, sent over XCM where needed, in a `utility.force_batch`.
-- `referendum_calls(ReferendumInput)` returns every call that `submit-referendum` prints: the preimages and the referendum submissions, each with the chain it must be submitted on.
+- `referendum_calls(ReferendumInput)` returns every call that `submit-referendum` prints: the preimages and the referendum submissions, each with the chain it must be submitted on. `NetworkTrack::parse` takes a network and any of its [supported tracks](#supported-tracks).
 - `runtime_file_name` and `check_and_hash_runtime` give the release file name of a chain's runtime and its code hash, with the same sanity checks the CLI applies to downloads.
 - `read_runtime_version` reads the `spec_name` and `spec_version` that a runtime declares, compressed or not. The chain checks both when an upgrade authorized with `authorize_upgrade` is applied: The name must be its own and the version higher than its own. So an app can check a runtime that is not from a release, such as a local build, before authorizing it.
 

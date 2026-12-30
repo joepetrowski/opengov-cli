@@ -8,7 +8,8 @@ pub enum Error {
 	UnknownNetwork(String),
 	/// A relay network was expected: `polkadot` or `kusama`.
 	NotARelayChain,
-	/// The track is not one that referenda can be submitted on.
+	/// The track is not one that referenda can be submitted on: the name is not that of a track,
+	/// the network does not have the track, or the origin has no track.
 	UnsupportedTrack,
 	/// The version is not of the form `major.minor.patch`.
 	NotSemver,
@@ -61,7 +62,8 @@ impl fmt::Display for Error {
 			Error::NotARelayChain => write!(f, "`network` must be `polkadot` or `kusama`"),
 			Error::UnsupportedTrack => write!(
 				f,
-				"Unsupported track! Tracks should be in the form `general-admin` or `generaladmin`."
+				"Unsupported track! Tracks should be in the form `general-admin` or `generaladmin`, \
+				 and must exist on the network."
 			),
 			Error::NotSemver => write!(f, "not semver"),
 			Error::VersionOutOfRange =>
