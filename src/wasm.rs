@@ -34,7 +34,7 @@ export interface ReferendumInput {
 	proposal: string;
 	/** "polkadot" or "kusama". */
 	network: string;
-	/** Track name, e.g. "root" or "whitelistedcaller". */
+	/** Track name on that network, e.g. "root", "whitelistedcaller", or "small-tipper". */
 	track: string;
 	/** Enact after a number of blocks, or at a block number. */
 	dispatch: { after: number } | { at: number };
@@ -414,7 +414,14 @@ mod tests {
 		let after = json!({ "after": 10 });
 		assert_eq!(
 			request("0x0000", "polkadot", "nonsense", after.clone()),
-			"Unsupported track! Tracks should be in the form `general-admin` or `generaladmin`."
+			"Unsupported track! Tracks should be in the form `general-admin` or `generaladmin`, \
+			 and must exist on the network."
+		);
+		// A track of Polkadot only.
+		assert_eq!(
+			request("0x0000", "kusama", "technical-maintenance", after.clone()),
+			"Unsupported track! Tracks should be in the form `general-admin` or `generaladmin`, \
+			 and must exist on the network."
 		);
 		assert_eq!(
 			request("0x0000", "westend", "root", after.clone()),

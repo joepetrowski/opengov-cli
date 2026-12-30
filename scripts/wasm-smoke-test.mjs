@@ -86,4 +86,35 @@ assert.throws(
 	/Unsupported track/,
 );
 
+// A track without a Fellowship part: the preimage is the proposal itself, and the referendum
+// names the origin of the track. Technical Maintenance is origin 15 of Polkadot Asset Hub's
+// `Origins` pallet, and is not a track on Kusama.
+const maintenance = {
+	proposal: '0x00004c6f70656e676f762d7375626d69742074657374',
+	track: 'technical-maintenance',
+	dispatch: { after: 10 },
+};
+assert.deepEqual(wasm.referendum_calls({ ...maintenance, network: 'polkadot' }), {
+	fellowship_preimage: null,
+	fellowship_referendum: null,
+	public_preimage: {
+		network: 'asset-hub-polkadot',
+		encoded: '0x05005800004c6f70656e676f762d7375626d69742074657374',
+		hash: '0xda59965cc551811d19f06c418c1cf4e9bb6c695b01230b141ef92d8b212523a5',
+	},
+	public_referendum: {
+		network: 'asset-hub-polkadot',
+		encoded: '0x3e003f0f028821e8db19b8e34b62ee8bc618a5ed3eecb9761d7d81349b00aa5ce5dfca253416000000010a000000',
+		hash: '0xe85491a20d6dd6a5d278257951e0814beab0275100eca1ea6170bb9d5ec59b7c',
+	},
+	public_preimage_bytes: '0x00004c6f70656e676f762d7375626d69742074657374',
+	public_preimage_hash: '0x8821e8db19b8e34b62ee8bc618a5ed3eecb9761d7d81349b00aa5ce5dfca2534',
+	public_preimage_len: 22,
+	whitelisted_call_hash: null,
+});
+assert.throws(
+	() => wasm.referendum_calls({ ...maintenance, network: 'kusama' }),
+	/Unsupported track/,
+);
+
 console.log('wasm package OK');

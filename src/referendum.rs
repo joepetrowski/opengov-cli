@@ -44,6 +44,11 @@ pub struct ReferendumCalls {
 impl NetworkTrack {
 	/// Parse a network (`polkadot` or `kusama`) and a track name. Track names are accepted in the
 	/// forms `general-admin` and `generaladmin`, in any case.
+	///
+	/// Every track of public referenda on the network's Asset Hub is accepted. A network's tracks
+	/// are those that `TracksInfo::track_for` of its runtime maps an origin to, so a track of one
+	/// network is not necessarily a track of the other: `technical-maintenance` and
+	/// `prosperity-emergency` exist on Polkadot only.
 	pub fn parse(network: &str, track: &str) -> Result<Self, Error> {
 		use NetworkTrack::*;
 		match network.to_ascii_lowercase().as_str() {
@@ -51,6 +56,8 @@ impl NetworkTrack {
 				"root" => Ok(PolkadotRoot),
 				"whitelisted-caller" | "whitelistedcaller" =>
 					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::WhitelistedCaller)),
+				"wish-for-change" | "wishforchange" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::WishForChange)),
 				"staking-admin" | "stakingadmin" =>
 					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::StakingAdmin)),
 				"treasurer" => Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::Treasurer)),
@@ -62,16 +69,32 @@ impl NetworkTrack {
 					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::GeneralAdmin)),
 				"auction-admin" | "auctionadmin" =>
 					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::AuctionAdmin)),
+				"technical-maintenance" | "technicalmaintenance" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::TechnicalMaintenance)),
+				"prosperity-emergency" | "prosperityemergency" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::ProsperityEmergency)),
 				"referendum-killer" | "referendumkiller" =>
 					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::ReferendumKiller)),
 				"referendum-canceller" | "referendumcanceller" =>
 					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::ReferendumCanceller)),
+				"small-tipper" | "smalltipper" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::SmallTipper)),
+				"big-tipper" | "bigtipper" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::BigTipper)),
+				"small-spender" | "smallspender" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::SmallSpender)),
+				"medium-spender" | "mediumspender" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::MediumSpender)),
+				"big-spender" | "bigspender" =>
+					Ok(Polkadot(PolkadotAssetHubOpenGovOrigin::BigSpender)),
 				_ => Err(Error::UnsupportedTrack),
 			},
 			"kusama" => match track.to_ascii_lowercase().as_str() {
 				"root" => Ok(KusamaRoot),
 				"whitelisted-caller" | "whitelistedcaller" =>
 					Ok(Kusama(KusamaAssetHubOpenGovOrigin::WhitelistedCaller)),
+				"wish-for-change" | "wishforchange" =>
+					Ok(Kusama(KusamaAssetHubOpenGovOrigin::WishForChange)),
 				"staking-admin" | "stakingadmin" =>
 					Ok(Kusama(KusamaAssetHubOpenGovOrigin::StakingAdmin)),
 				"treasurer" => Ok(Kusama(KusamaAssetHubOpenGovOrigin::Treasurer)),
@@ -86,6 +109,14 @@ impl NetworkTrack {
 					Ok(Kusama(KusamaAssetHubOpenGovOrigin::ReferendumKiller)),
 				"referendum-canceller" | "referendumcanceller" =>
 					Ok(Kusama(KusamaAssetHubOpenGovOrigin::ReferendumCanceller)),
+				"small-tipper" | "smalltipper" =>
+					Ok(Kusama(KusamaAssetHubOpenGovOrigin::SmallTipper)),
+				"big-tipper" | "bigtipper" => Ok(Kusama(KusamaAssetHubOpenGovOrigin::BigTipper)),
+				"small-spender" | "smallspender" =>
+					Ok(Kusama(KusamaAssetHubOpenGovOrigin::SmallSpender)),
+				"medium-spender" | "mediumspender" =>
+					Ok(Kusama(KusamaAssetHubOpenGovOrigin::MediumSpender)),
+				"big-spender" | "bigspender" => Ok(Kusama(KusamaAssetHubOpenGovOrigin::BigSpender)),
 				_ => Err(Error::UnsupportedTrack),
 			},
 			_ => Err(Error::NotARelayChain),
@@ -119,6 +150,10 @@ impl DispatchTimeWrapper {
 }
 
 /// Generate all the calls needed to put `input.proposal` to referendum.
+///
+/// Returns [`Error::UnsupportedTrack`] when the track is made from an origin that the runtime has
+/// but that it maps to no track, since `Referenda.submit` fails with such an origin.
+/// [`NetworkTrack::parse`] never gives one.
 pub fn referendum_calls(input: ReferendumInput) -> Result<ReferendumCalls, Error> {
 	input.track.check_fellowship(input.fellowship_on_polkadot)?;
 	// A proposal is only decoded when it has to be wrapped in a whitelist call, so on other tracks
@@ -139,20 +174,34 @@ pub fn referendum_calls(input: ReferendumInput) -> Result<ReferendumCalls, Error
 
 		// All special Kusama origins.
 		NetworkTrack::Kusama(kusama_track) => {
+			use KusamaAssetHubOpenGovOrigin::*;
 			match kusama_track {
 				// Whitelisted calls are special.
-				KusamaAssetHubOpenGovOrigin::WhitelistedCaller =>
+				WhitelistedCaller =>
 					if input.fellowship_on_polkadot {
 						polkadot_fellowship_for_kusama_referenda(&input)
 					} else {
 						kusama_fellowship_referenda(&input)
 					},
 
-				// All other Kusama origins.
-				_ => Ok(kusama_non_fellowship_referenda(
-					&input,
-					KusamaAssetHubOriginCaller::Origins(kusama_track.clone()),
-				)),
+				// All other Kusama origins that have a track.
+				WishForChange | StakingAdmin | Treasurer | LeaseAdmin | FellowshipAdmin
+				| GeneralAdmin | AuctionAdmin | ReferendumCanceller | ReferendumKiller
+				| SmallTipper | BigTipper | SmallSpender | MediumSpender | BigSpender =>
+					Ok(kusama_non_fellowship_referenda(
+						&input,
+						KusamaAssetHubOriginCaller::Origins(kusama_track.clone()),
+					)),
+
+				// The runtime has more origins than tracks: it keeps the Fellowship origins of
+				// the Relay Chain so that they still decode, and `Referenda.submit` fails with
+				// `NoTrack` for an origin that has no track. There is no wildcard arm, here or
+				// for Polkadot, so that an origin added by a metadata update has to be put on
+				// one side or the other, as `track_for` of the new runtime has it.
+				FellowshipInitiates | Fellows | FellowshipExperts | FellowshipMasters
+				| Fellowship1Dan | Fellowship2Dan | Fellowship3Dan | Fellowship4Dan
+				| Fellowship5Dan | Fellowship6Dan | Fellowship7Dan | Fellowship8Dan
+				| Fellowship9Dan => Err(Error::UnsupportedTrack),
 			}
 		},
 
@@ -167,12 +216,15 @@ pub fn referendum_calls(input: ReferendumInput) -> Result<ReferendumCalls, Error
 
 		// All special Polkadot origins.
 		NetworkTrack::Polkadot(polkadot_track) => {
+			use PolkadotAssetHubOpenGovOrigin::*;
 			match polkadot_track {
-				PolkadotAssetHubOpenGovOrigin::WhitelistedCaller =>
-					polkadot_fellowship_referenda(&input),
+				WhitelistedCaller => polkadot_fellowship_referenda(&input),
 
-				// All other Polkadot origins.
-				_ => Ok(polkadot_non_fellowship_referenda(
+				// All other Polkadot origins. Each of them has a track.
+				WishForChange | StakingAdmin | Treasurer | LeaseAdmin | FellowshipAdmin
+				| GeneralAdmin | AuctionAdmin | TechnicalMaintenance | ProsperityEmergency
+				| ReferendumCanceller | ReferendumKiller | SmallTipper | BigTipper
+				| SmallSpender | MediumSpender | BigSpender => Ok(polkadot_non_fellowship_referenda(
 					&input,
 					PolkadotAssetHubOriginCaller::Origins(polkadot_track.clone()),
 				)),

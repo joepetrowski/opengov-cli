@@ -1263,6 +1263,228 @@ async fn library_builds_a_polkadot_root_referendum() {
 	);
 }
 
+// Every track of public referenda other than Root and Whitelisted Caller: its name on chain, and
+// the index of its origin in the `Origins` pallet of Polkadot Asset Hub and of Kusama Asset Hub.
+// `None` is a track that the network does not have.
+//
+// These are not taken from the bundled metadata that the library encodes with. The tracks are the
+// ones that `TracksInfo::track_for` maps an origin to, and the indices are the positions of the
+// variants in `pallet_custom_origins::Origin`, both in the Asset Hub runtimes of
+// polkadot-fellows/runtimes v2.8.0.
+const PLAIN_TRACKS: [(&str, Option<u8>, Option<u8>); 16] = [
+	("wish_for_change", Some(14), Some(27)),
+	("staking_admin", Some(0), Some(0)),
+	("treasurer", Some(1), Some(1)),
+	("lease_admin", Some(5), Some(5)),
+	("fellowship_admin", Some(2), Some(2)),
+	("general_admin", Some(3), Some(3)),
+	("auction_admin", Some(4), Some(4)),
+	("technical_maintenance", Some(15), None),
+	("prosperity_emergency", Some(16), None),
+	("referendum_canceller", Some(6), Some(6)),
+	("referendum_killer", Some(7), Some(7)),
+	("small_tipper", Some(8), Some(8)),
+	("big_tipper", Some(9), Some(9)),
+	("small_spender", Some(10), Some(10)),
+	("medium_spender", Some(11), Some(11)),
+	("big_spender", Some(12), Some(12)),
+];
+
+// The names that a track is accepted by: its name on chain with the underscores removed or as
+// hyphens, in any case.
+fn track_spellings(name_on_chain: &str) -> [String; 3] {
+	let hyphenated = name_on_chain.replace('_', "-");
+	[name_on_chain.replace('_', ""), hyphenated.to_ascii_uppercase(), hyphenated]
+}
+
+#[test]
+fn library_builds_a_referendum_on_every_plain_track() {
+	// `system.remark("opengov-submit test")`
+	let proposal = hex::decode("00004c6f70656e676f762d7375626d69742074657374").expect("hex");
+	let proposal_hash =
+		hex::decode("8821e8db19b8e34b62ee8bc618a5ed3eecb9761d7d81349b00aa5ce5dfca2534")
+			.expect("hex");
+	assert_eq!(blake2_256(&proposal).to_vec(), proposal_hash);
+
+	// Each network with its Asset Hub and the indices of the pallets there.
+	struct Chain {
+		network: &'static str,
+		asset_hub: Network,
+		preimage_pallet: u8,
+		referenda_pallet: u8,
+		origins_pallet: u8,
+	}
+	let chains = [
+		Chain {
+			network: "polkadot",
+			asset_hub: Network::PolkadotAssetHub,
+			preimage_pallet: 5,
+			referenda_pallet: 62,
+			origins_pallet: 63,
+		},
+		Chain {
+			network: "kusama",
+			asset_hub: Network::KusamaAssetHub,
+			preimage_pallet: 6,
+			referenda_pallet: 92,
+			origins_pallet: 93,
+		},
+	];
+	// `DispatchTime::At` is variant 0 and `After` is variant 1.
+	let dispatches = [
+		(DispatchTimeWrapper::After(10), [vec![1], 10u32.to_le_bytes().to_vec()].concat()),
+		(DispatchTimeWrapper::At(34030500), [vec![0], 34030500u32.to_le_bytes().to_vec()].concat()),
+	];
+
+	let mut built = Vec::new();
+	for chain in &chains {
+		for (name, polkadot_origin, kusama_origin) in PLAIN_TRACKS {
+			let origin = if chain.network == "polkadot" { polkadot_origin } else { kusama_origin };
+			let Some(origin) = origin else {
+				// Not a track of this network.
+				for spelling in track_spellings(name) {
+					assert!(
+						matches!(
+							NetworkTrack::parse(chain.network, &spelling),
+							Err(Error::UnsupportedTrack)
+						),
+						"{} {spelling}",
+						chain.network
+					);
+				}
+				continue;
+			};
+			built.push((chain.network, name));
+
+			for spelling in track_spellings(name) {
+				for (dispatch, dispatch_bytes) in &dispatches {
+					let context = format!("{} {spelling} {dispatch:?}", chain.network);
+					let calls = referendum_calls(ReferendumInput {
+						proposal: proposal.clone(),
+						track: NetworkTrack::parse(chain.network, &spelling)
+							.unwrap_or_else(|e| panic!("{context}: {e}")),
+						dispatch: *dispatch,
+						fellowship_on_polkadot: false,
+					})
+					.unwrap_or_else(|e| panic!("{context}: {e}"));
+
+					// The preimage is the proposal itself, with no wrapping.
+					assert_eq!(calls.public_preimage_bytes, proposal, "{context}");
+					assert_eq!(calls.public_preimage_hash.to_vec(), proposal_hash, "{context}");
+					assert_eq!(calls.public_preimage_len, 22, "{context}");
+
+					// `preimage.note_preimage(proposal)`: the bytes are prefixed with their
+					// length, compact(22).
+					let mut note_preimage = vec![chain.preimage_pallet, 0, 22 << 2];
+					note_preimage.extend(&proposal);
+					assert_eq!(calls.public_preimage.encoded, note_preimage, "{context}");
+					assert_eq!(calls.public_preimage.network, chain.asset_hub, "{context}");
+					assert_eq!(calls.public_preimage.hash, blake2_256(&note_preimage), "{context}");
+
+					// `referenda.submit(Origins(origin), Lookup { hash, len }, dispatch)`:
+					// `Bounded::Lookup` is variant 2.
+					let mut submit =
+						vec![chain.referenda_pallet, 0, chain.origins_pallet, origin, 2];
+					submit.extend(&proposal_hash);
+					submit.extend(22u32.to_le_bytes());
+					submit.extend(dispatch_bytes);
+					assert_eq!(
+						hex::encode(&calls.public_referendum.encoded),
+						hex::encode(&submit),
+						"{context}"
+					);
+					assert_eq!(calls.public_referendum.network, chain.asset_hub, "{context}");
+					assert_eq!(calls.public_referendum.hash, blake2_256(&submit), "{context}");
+
+					// No Fellowship part.
+					assert_eq!(calls.fellowship_preimage, None, "{context}");
+					assert_eq!(calls.fellowship_referendum, None, "{context}");
+					assert_eq!(calls.whitelisted_call_hash, None, "{context}");
+				}
+			}
+		}
+	}
+
+	// With Root and Whitelisted Caller, that is all 18 tracks of Polkadot and all 16 of Kusama.
+	let built_on = |network| built.iter().filter(|(on, _)| *on == network).count();
+	assert_eq!(built_on("polkadot"), 16);
+	assert_eq!(built_on("kusama"), 14);
+	// The eight tracks that v0.3.0 did not build, on each network that has them.
+	for new in [
+		("polkadot", "wish_for_change"),
+		("polkadot", "technical_maintenance"),
+		("polkadot", "prosperity_emergency"),
+		("polkadot", "small_tipper"),
+		("polkadot", "big_tipper"),
+		("polkadot", "small_spender"),
+		("polkadot", "medium_spender"),
+		("polkadot", "big_spender"),
+		("kusama", "wish_for_change"),
+		("kusama", "small_tipper"),
+		("kusama", "big_tipper"),
+		("kusama", "small_spender"),
+		("kusama", "medium_spender"),
+		("kusama", "big_spender"),
+	] {
+		assert!(built.contains(&new), "{new:?}");
+	}
+}
+
+#[test]
+fn library_refuses_tracks_that_a_network_does_not_have() {
+	// The two tracks of Polkadot only.
+	for track in ["technical-maintenance", "technicalmaintenance", "Technical-Maintenance"] {
+		assert!(NetworkTrack::parse("polkadot", track).is_ok(), "{track}");
+		assert!(
+			matches!(NetworkTrack::parse("kusama", track), Err(Error::UnsupportedTrack)),
+			"{track}"
+		);
+	}
+	for track in ["prosperity-emergency", "prosperityemergency", "PROSPERITYEMERGENCY"] {
+		assert!(NetworkTrack::parse("polkadot", track).is_ok(), "{track}");
+		assert!(
+			matches!(NetworkTrack::parse("kusama", track), Err(Error::UnsupportedTrack)),
+			"{track}"
+		);
+	}
+
+	// Names that are not tracks, among them origins of the Kusama runtime that have no track.
+	for network in ["polkadot", "kusama"] {
+		for track in ["nonsense", "", "fellows", "fellowship-masters", "small_tipper", "tipper"] {
+			assert!(
+				matches!(NetworkTrack::parse(network, track), Err(Error::UnsupportedTrack)),
+				"{network} {track}"
+			);
+		}
+	}
+
+	// A track built from such an origin, without its name being parsed, is refused as well.
+	use KusamaAssetHubOpenGovOrigin::*;
+	for origin in [
+		FellowshipInitiates,
+		Fellows,
+		FellowshipExperts,
+		FellowshipMasters,
+		Fellowship1Dan,
+		Fellowship2Dan,
+		Fellowship3Dan,
+		Fellowship4Dan,
+		Fellowship5Dan,
+		Fellowship6Dan,
+		Fellowship7Dan,
+		Fellowship8Dan,
+		Fellowship9Dan,
+	] {
+		let calls = referendum_calls(ReferendumInput {
+			proposal: vec![0, 0, 0],
+			track: NetworkTrack::Kusama(origin),
+			dispatch: DispatchTimeWrapper::After(10),
+			fellowship_on_polkadot: false,
+		});
+		assert_eq!(calls, Err(Error::UnsupportedTrack));
+	}
+}
+
 #[test]
 fn library_inlines_short_fellowship_proposals_and_looks_up_long_ones() {
 	use crate::polkadot_collectives::runtime_types::frame_system::pallet::Call as SystemCall;
@@ -1650,17 +1872,26 @@ fn library_validates_versions() {
 
 #[test]
 fn library_rejects_an_empty_proposal_on_every_track() {
-	for (network, track) in [
-		("polkadot", "root"),
-		("polkadot", "whitelistedcaller"),
-		("polkadot", "staking-admin"),
-		("kusama", "root"),
-		("kusama", "whitelistedcaller"),
-		("kusama", "treasurer"),
-	] {
+	let mut tracks = vec![
+		("polkadot", "root".to_string()),
+		("polkadot", "whitelistedcaller".to_string()),
+		("kusama", "root".to_string()),
+		("kusama", "whitelistedcaller".to_string()),
+	];
+	for (name, polkadot_origin, kusama_origin) in PLAIN_TRACKS {
+		let [track, ..] = track_spellings(name);
+		if polkadot_origin.is_some() {
+			tracks.push(("polkadot", track.clone()));
+		}
+		if kusama_origin.is_some() {
+			tracks.push(("kusama", track));
+		}
+	}
+	assert_eq!(tracks.len(), 18 + 16);
+	for (network, track) in tracks {
 		let calls = referendum_calls(ReferendumInput {
 			proposal: Vec::new(),
-			track: NetworkTrack::parse(network, track).expect("valid track"),
+			track: NetworkTrack::parse(network, &track).expect("valid track"),
 			dispatch: DispatchTimeWrapper::After(10),
 			fellowship_on_polkadot: false,
 		});
